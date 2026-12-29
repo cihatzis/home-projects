@@ -270,6 +270,41 @@
       border-color: var(--primary); color: var(--primary); background: #E3F2FD;
     }
     .card-gereed { opacity: 0.55; }
+
+    /* Bottom tab bar */
+    #tabbar {
+      display: flex; background: var(--card);
+      border-top: 1px solid var(--border);
+      padding-bottom: var(--safe-bottom);
+      position: sticky; bottom: 0; z-index: 100;
+    }
+    #tabbar button {
+      flex: 1; background: none; border: none; padding: 8px 4px 10px;
+      display: flex; flex-direction: column; align-items: center; gap: 2px;
+      font-size: 11px; font-weight: 600; color: var(--text-secondary);
+      cursor: pointer; touch-action: manipulation; font-family: inherit;
+    }
+    #tabbar button .tab-icon { font-size: 20px; line-height: 1; }
+    #tabbar button.active { color: var(--primary); }
+
+    /* Sections & groups */
+    .section-header {
+      display: flex; align-items: center; justify-content: space-between;
+      margin: 20px 2px 8px; font-size: 13px; font-weight: 700;
+      color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.4px;
+    }
+    .section-header:first-child { margin-top: 4px; }
+    .section-header button {
+      background: none; border: 1.5px solid var(--border); border-radius: 16px;
+      padding: 4px 12px; font-size: 13px; font-weight: 600; color: var(--primary);
+      cursor: pointer; text-transform: none; letter-spacing: 0; font-family: inherit;
+    }
+    .section-sub { font-weight: 600; text-transform: none; letter-spacing: 0; }
+    .empty-small { padding: 14px; text-align: center; font-size: 13px; color: var(--text-secondary); }
+    .chip-shop { background: #607D8B; }
+    .chip-price { background: #E8F5E9; color: #2E7D32; }
+    .chip-project { background: #E3F2FD; color: var(--primary-dark); }
+    .person-filter { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
   </style>
 </head>
 <body>
@@ -297,6 +332,11 @@
       <button id="btn-add" onclick="openAddModal()">+</button>
     </header>
     <main id="app-content" style="display:none"></main>
+    <nav id="tabbar" style="display:none">
+      <button data-tab="projects" onclick="switchTab('projects')"><span class="tab-icon">🏠</span>Projecten</button>
+      <button data-tab="overzicht" onclick="switchTab('overzicht')"><span class="tab-icon">✅</span>Taken</button>
+      <button data-tab="boodschappen" onclick="switchTab('boodschappen')"><span class="tab-icon">🛒</span>Boodschappen</button>
+    </nav>
 
     <!-- Modal -->
     <div class="modal-overlay" id="modal-overlay" onclick="closeModalOverlay(event)">
@@ -310,12 +350,15 @@
 // =====================================================
 let sb; // Supabase client
 let state = {
-  view: 'projects',       // 'projects' | 'onderdelen' | 'taken'
+  view: 'projects',       // 'projects' | 'onderdelen' | 'taken' | 'overzicht' | 'boodschappen'
   project: null,          // selected project
   onderdeel: null,        // selected onderdeel
   projects: [],
   onderdelen: [],
   taken: [],
+  materialen: [],         // materialen of the selected project, or all (boodschappen)
+  overzichtTaken: [],
+  person: localStorage.getItem('person') || 'CH',
   channel: null,
   showAll: false,
   dragging: false,
@@ -379,6 +422,7 @@ async function init() {
   state.showAll = localStorage.getItem('showAll') === '1';
   document.getElementById('app-header').style.display = '';
   document.getElementById('app-content').style.display = '';
+  document.getElementById('tabbar').style.display = '';
   updateToggleButton();
   subscribeRealtime();
   navigate('projects');
@@ -395,6 +439,10 @@ async function navigate(view, data) {
   }
   updateHeader();
   await loadAndRender();
+}
+
+function switchTab(tab) {
+  navigate(tab);
 }
 
 function goBack() {
@@ -418,7 +466,19 @@ function updateHeader() {
       title.textContent = state.onderdeel?.onderdeel || 'Taken';
       back.classList.remove('btn-hidden');
       break;
+    case 'overzicht':
+      title.textContent = 'Mijn taken';
+      back.classList.add('btn-hidden');
+      break;
+    case 'boodschappen':
+      title.textContent = 'Boodschappen';
+      back.classList.add('btn-hidden');
+      break;
   }
+  document.getElementById('btn-add').classList.toggle('btn-hidden', state.view === 'overzicht');
+  const tab = ['onderdelen', 'taken'].includes(state.view) ? 'projects' : state.view;
+  document.querySelectorAll('#tabbar button').forEach(b =>
+    b.classList.toggle('active', b.dataset.tab === tab));
 }
 
 // =====================================================
@@ -443,7 +503,35 @@ async function loadAndRender() {
         .order('sort_order');
       if (error) { main.innerHTML = '<div class="empty"><p>Fout: ' + esc(error.message) + '</p></div>'; return; }
       state.onderdelen = data || [];
+      const mat = await sb.from('materialen')
+        .select('*')
+        .eq('project_id', state.project.id)
+        .order('sort_order');
+      // Table may not exist yet if the migration was not run: show onderdelen anyway
+      state.materialen = mat.error ? null : (mat.data || []);
       renderOnderdelen();
+      break;
+    }
+    case 'overzicht': {
+      const { data, error } = await sb.from('taken')
+        .select('*, onderdelen!inner(id, onderdeel, sort_order, projecten!inner(id, project, prio, status))')
+        .order('sort_order');
+      if (error) { main.innerHTML = '<div class="empty"><p>Fout: ' + esc(error.message) + '</p></div>'; return; }
+      state.overzichtTaken = data || [];
+      renderOverzicht();
+      break;
+    }
+    case 'boodschappen': {
+      const { data, error } = await sb.from('materialen')
+        .select('*, projecten(id, project, prio)')
+        .order('sort_order');
+      if (error) { main.innerHTML = '<div class="empty"><p>Fout: ' + esc(error.message) + '</p><p>Is het SQL-script voor materialen al gedraaid?</p></div>'; return; }
+      if (!state.projects.length) {
+        const pr = await sb.from('projecten').select('*').order('prio');
+        state.projects = pr.data || [];
+      }
+      state.materialen = data || [];
+      renderBoodschappen();
       break;
     }
     case 'taken': {
@@ -512,9 +600,10 @@ function renderProjects() {
 function renderOnderdelen() {
   const main = document.getElementById('app-content');
   const visible = state.showAll ? state.onderdelen : state.onderdelen.filter(o => !o.gereed);
-  let html = showAllToggleHtml();
+  let html = '<div class="section-header">Onderdelen</div>';
   if (!visible.length) {
-    main.innerHTML = html + '<div class="empty"><div class="empty-icon">🔧</div><p>Geen onderdelen.</p></div>';
+    main.innerHTML = html + '<div class="card"><div class="empty-small" style="flex:1">Geen onderdelen.</div></div>' + materialenSectionHtml();
+    initSortable('sortable-mat', onReorderMaterialen);
     return;
   }
   html += '<div id="sortable-list">' + visible.map(o => {
@@ -538,8 +627,143 @@ function renderOnderdelen() {
       <div class="drag-handle">≡</div>
     </div>
   `}).join('') + '</div>';
-  main.innerHTML = html;
+  main.innerHTML = html + materialenSectionHtml();
   initSortable('sortable-list', onReorderOnderdelen);
+  initSortable('sortable-mat', onReorderMaterialen);
+}
+
+// =====================================================
+// Materialen (per project, shown below onderdelen)
+// =====================================================
+function materialenSectionHtml() {
+  if (state.materialen === null) {
+    return '<div class="section-header">Materialen</div><div class="card"><div class="empty-small" style="flex:1">Materialen zijn nog niet ingesteld. Draai eerst het SQL-script in Supabase.</div></div>';
+  }
+  const all = state.materialen;
+  const visible = state.showAll ? all : all.filter(m => !m.gekocht);
+  const open = all.filter(m => !m.gekocht);
+  const totaal = sumPrijs(all), nogTeKopen = sumPrijs(open);
+  let html = `<div class="section-header"><span>Materialen ${all.length ? `<span class="section-sub">· ${open.length} te kopen</span>` : ''}</span>
+    <button onclick="openAddMateriaal()">+ Materiaal</button></div>`;
+  if (totaal > 0) {
+    html += `<div class="card-remark" style="margin:0 2px 8px">Nog te kopen ${euro(nogTeKopen)} · totaal ${euro(totaal)}</div>`;
+  }
+  if (!visible.length) {
+    return html + `<div class="card"><div class="empty-small" style="flex:1">${all.length ? 'Alles is gekocht.' : 'Nog geen materialen.'}</div></div>`;
+  }
+  return html + '<div id="sortable-mat">' + visible.map(m => materiaalCardHtml(m, false)).join('') + '</div>';
+}
+
+function materiaalCardHtml(m, showProject) {
+  const qty = [fmtNum(m.aantal), m.eenheid].filter(Boolean).join(' ');
+  return `
+    <div class="card ${m.gekocht ? 'card-gereed' : ''}" data-id="${m.id}">
+      <div class="check-area">
+        <input type="checkbox" ${m.gekocht ? 'checked' : ''} onchange="toggleGekocht('${m.id}',this.checked)">
+      </div>
+      <div class="card-content" onclick="openEditMateriaal('${m.id}')">
+        <div class="card-title ${m.gekocht ? 'done' : ''}">${qty ? `<span style="color:var(--text-secondary);font-weight:500">${esc(qty)}</span> ` : ''}${esc(m.naam)}</div>
+        <div class="card-meta">
+          ${showProject && m.projecten ? `<span class="chip chip-project">${esc(m.projecten.project)}</span>` : ''}
+          ${!showProject && m.winkel ? `<span class="chip chip-shop">${esc(m.winkel)}</span>` : ''}
+          ${m.prijs != null ? `<span class="chip chip-price">${euro(m.prijs)}</span>` : ''}
+        </div>
+        ${m.notitie ? `<div class="card-remark">${esc(m.notitie)}</div>` : ''}
+      </div>
+      ${showProject ? '' : '<div class="drag-handle">≡</div>'}
+    </div>`;
+}
+
+// =====================================================
+// Render: Boodschappen (all materials to buy, by shop)
+// =====================================================
+function renderBoodschappen() {
+  const main = document.getElementById('app-content');
+  const visible = state.showAll ? state.materialen : state.materialen.filter(m => !m.gekocht);
+  if (!visible.length) {
+    main.innerHTML = '<div class="empty"><div class="empty-icon">🛒</div><p>' +
+      (state.materialen.length ? 'Alles is gekocht.' : 'Nog geen materialen. Voeg ze toe bij een project of met +.') + '</p></div>';
+    return;
+  }
+  const groups = {};
+  visible.forEach(m => {
+    const w = (m.winkel || '').trim() || 'Geen winkel';
+    (groups[w] = groups[w] || []).push(m);
+  });
+  const names = Object.keys(groups).sort((a, b) =>
+    a === 'Geen winkel' ? 1 : b === 'Geen winkel' ? -1 : a.localeCompare(b, 'nl'));
+  const prio = m => m.projecten?.prio ?? 999;
+  const open = visible.filter(m => !m.gekocht);
+  let html = `<div class="card-remark" style="margin:0 2px 4px">${open.length} te kopen${sumPrijs(open) ? ' · ' + euro(sumPrijs(open)) : ''}</div>`;
+  html += names.map(w => {
+    const items = groups[w].sort((a, b) => prio(a) - prio(b) || a.sort_order - b.sort_order);
+    const sub = sumPrijs(items.filter(m => !m.gekocht));
+    return `<div class="section-header"><span>${esc(w)} <span class="section-sub">· ${items.length}${sub ? ' · ' + euro(sub) : ''}</span></span></div>` +
+      items.map(m => materiaalCardHtml(m, true)).join('');
+  }).join('');
+  main.innerHTML = html;
+}
+
+// =====================================================
+// Render: Overzicht (open tasks per person, all projects)
+// =====================================================
+function setPerson(p) {
+  state.person = p;
+  localStorage.setItem('person', p);
+  renderOverzicht();
+}
+
+function renderOverzicht() {
+  const main = document.getElementById('app-content');
+  const people = ['CH', 'SK', 'Extern', 'Niemand'];
+  const matches = t => state.person === 'Niemand'
+    ? !(t.door && t.door.length)
+    : (t.door || []).includes(state.person);
+  const visible = state.overzichtTaken
+    .filter(t => (state.showAll || !t.gereed) && matches(t))
+    .filter(t => state.showAll || t.onderdelen.projecten.status !== 'Gereed');
+  let html = '<div class="person-filter">' + people.map(p => {
+    const n = state.overzichtTaken.filter(t => !t.gereed && (p === 'Niemand' ? !(t.door && t.door.length) : (t.door || []).includes(p))).length;
+    return `<span class="toggle-chip ${state.person === p ? 'active' : ''}" onclick="setPerson('${p}')">${p} <span style="opacity:.7">${n}</span></span>`;
+  }).join('') + '</div>';
+  if (!visible.length) {
+    main.innerHTML = html + '<div class="empty"><div class="empty-icon">🎉</div><p>Geen open taken.</p></div>';
+    return;
+  }
+  const groups = new Map();
+  visible
+    .sort((a, b) => a.onderdelen.projecten.prio - b.onderdelen.projecten.prio
+      || a.onderdelen.sort_order - b.onderdelen.sort_order || a.sort_order - b.sort_order)
+    .forEach(t => {
+      const p = t.onderdelen.projecten;
+      if (!groups.has(p.id)) groups.set(p.id, { project: p, items: [] });
+      groups.get(p.id).items.push(t);
+    });
+  html += [...groups.values()].map(g => `
+    <div class="section-header"><span>${esc(g.project.project)} <span class="section-sub">· ${g.items.length}</span></span></div>
+    ${g.items.map(t => `
+      <div class="card ${t.gereed ? 'card-gereed' : ''}">
+        <div class="check-area">
+          <input type="checkbox" ${t.gereed ? 'checked' : ''} onchange="toggleGereed('taken','${t.id}',this.checked)">
+        </div>
+        <div class="card-content" onclick="openTaakFromOverzicht('${t.id}')">
+          <div class="card-title ${t.gereed ? 'done' : ''}">${esc(t.taak)}</div>
+          <div class="card-meta">
+            ${t.onderdelen.onderdeel !== 'Algemeen' ? `<span class="chip chip-count">${esc(t.onderdelen.onderdeel)}</span>` : ''}
+            ${(t.door || []).filter(d => d !== state.person).map(d => `<span class="chip chip-${d.toLowerCase()}">${esc(d)}</span>`).join('')}
+          </div>
+        </div>
+      </div>`).join('')}
+  `).join('');
+  main.innerHTML = html;
+}
+
+function openTaakFromOverzicht(id) {
+  const t = state.overzichtTaken.find(x => x.id === id);
+  if (!t) return;
+  const p = t.onderdelen.projecten;
+  state.project = p;
+  navigate('taken', { id: t.onderdelen.id, onderdeel: t.onderdelen.onderdeel });
 }
 
 // =====================================================
@@ -627,11 +851,35 @@ async function onReorderTaken(evt) {
   }
 }
 
+async function onReorderMaterialen(evt) {
+  const cards = evt.from.querySelectorAll('.card');
+  const updates = [];
+  cards.forEach((card, i) => updates.push({ id: card.dataset.id, sort_order: i + 1 }));
+  for (const u of updates) {
+    await sb.from('materialen').update({ sort_order: u.sort_order }).eq('id', u.id);
+  }
+}
+
 // =====================================================
 // Toggle gereed
 // =====================================================
 async function toggleGereed(table, id, val) {
   await sb.from(table).update({ gereed: val }).eq('id', id);
+  if (state.view === 'overzicht') {
+    const t = state.overzichtTaken.find(x => x.id === id);
+    if (t) t.gereed = val;
+    setTimeout(() => { if (state.view === 'overzicht') renderOverzicht(); }, 400);
+  }
+}
+
+async function toggleGekocht(id, val) {
+  await sb.from('materialen').update({ gekocht: val }).eq('id', id);
+  const m = state.materialen && state.materialen.find(x => x.id === id);
+  if (m) m.gekocht = val;
+  setTimeout(() => {
+    if (state.view === 'boodschappen') renderBoodschappen();
+    else if (state.view === 'onderdelen') renderOnderdelen();
+  }, 400);
 }
 
 // =====================================================
@@ -656,7 +904,107 @@ function openAddModal() {
     case 'projects': openAddProject(); break;
     case 'onderdelen': openAddOnderdeel(); break;
     case 'taken': openAddTaak(); break;
+    case 'boodschappen': openAddMateriaal(); break;
   }
+}
+
+// --- Materiaal modals ---
+function materiaalFormHtml(m, withProject) {
+  m = m || {};
+  const shops = [...new Set((state.allShops || []).concat((state.materialen || []).map(x => x.winkel)).filter(Boolean))].sort();
+  return `
+    ${withProject ? `<div class="form-group"><label>Project</label>
+      <select id="f-mproject">${state.projects.map(p =>
+        `<option value="${p.id}" ${m.project_id === p.id ? 'selected' : ''}>${esc(p.project)}</option>`).join('')}</select></div>` : ''}
+    <div class="form-group"><label>Materiaal</label><input type="text" id="f-naam" value="${escAttr(m.naam || '')}" placeholder="bijv. Gipsplaat 12,5 mm"></div>
+    <div style="display:flex;gap:10px">
+      <div class="form-group" style="flex:1"><label>Aantal</label><input type="text" inputmode="decimal" id="f-aantal" value="${m.aantal != null ? escAttr(fmtNum(m.aantal)) : ''}"></div>
+      <div class="form-group" style="flex:1"><label>Eenheid</label><input type="text" id="f-eenheid" value="${escAttr(m.eenheid || '')}" placeholder="stuks, m², rol"></div>
+    </div>
+    <div style="display:flex;gap:10px">
+      <div class="form-group" style="flex:1"><label>Winkel</label><input type="text" id="f-winkel" list="shop-list" value="${escAttr(m.winkel || '')}" placeholder="bijv. Gamma">
+        <datalist id="shop-list">${shops.map(s => `<option value="${escAttr(s)}">`).join('')}</datalist></div>
+      <div class="form-group" style="flex:1"><label>Prijs totaal (€)</label><input type="text" inputmode="decimal" id="f-prijs" value="${m.prijs != null ? escAttr(fmtNum(m.prijs)) : ''}"></div>
+    </div>
+    <div class="form-group"><label>Notitie</label><textarea id="f-notitie">${esc(m.notitie || '')}</textarea></div>
+    <div class="form-group">
+      <label class="form-check"><input type="checkbox" id="f-gekocht" ${m.gekocht ? 'checked' : ''}><span>Gekocht</span></label>
+    </div>`;
+}
+
+function readMateriaalForm() {
+  const naam = document.getElementById('f-naam').value.trim();
+  if (!naam) { alert('Vul een materiaal in.'); return null; }
+  const aantal = parseNum(document.getElementById('f-aantal').value);
+  const prijs = parseNum(document.getElementById('f-prijs').value);
+  if (aantal === undefined || prijs === undefined) { alert('Aantal en prijs moeten getallen zijn.'); return null; }
+  return {
+    naam, aantal, prijs,
+    eenheid: document.getElementById('f-eenheid').value.trim() || null,
+    winkel: document.getElementById('f-winkel').value.trim() || null,
+    notitie: document.getElementById('f-notitie').value.trim() || null,
+    gekocht: document.getElementById('f-gekocht').checked,
+  };
+}
+
+function openAddMateriaal() {
+  const withProject = state.view === 'boodschappen';
+  if (withProject && !state.projects.length) { alert('Maak eerst een project aan.'); return; }
+  showModal(`
+    <div class="modal-header"><h2>Nieuw materiaal</h2><button onclick="closeModal()">✕</button></div>
+    ${materiaalFormHtml(null, withProject)}
+    <div class="btn-row">
+      <button class="btn btn-cancel" onclick="closeModal()">Annuleren</button>
+      <button class="btn btn-primary" onclick="saveNewMateriaal()">Opslaan</button>
+    </div>
+  `);
+  document.getElementById('f-naam').focus();
+}
+
+async function saveNewMateriaal() {
+  const f = readMateriaalForm();
+  if (!f) return;
+  const sel = document.getElementById('f-mproject');
+  const projectId = sel ? sel.value : state.project.id;
+  const list = (state.materialen || []).filter(m => m.project_id === projectId);
+  f.project_id = projectId;
+  f.sort_order = list.length ? Math.max(...list.map(m => m.sort_order)) + 1 : 1;
+  const { error } = await sb.from('materialen').insert(f);
+  if (error) { alert('Fout: ' + error.message); return; }
+  closeModal();
+  await loadAndRender();
+}
+
+function openEditMateriaal(id) {
+  const m = (state.materialen || []).find(x => x.id === id);
+  if (!m) return;
+  const withProject = state.view === 'boodschappen';
+  showModal(`
+    <div class="modal-header"><h2>Materiaal bewerken</h2><button onclick="closeModal()">✕</button></div>
+    ${materiaalFormHtml(m, withProject)}
+    <div class="btn-row">
+      <button class="btn btn-danger" onclick="deleteMateriaal('${m.id}')">Verwijderen</button>
+      <button class="btn btn-primary" onclick="updateMateriaal('${m.id}')">Opslaan</button>
+    </div>
+  `);
+}
+
+async function updateMateriaal(id) {
+  const f = readMateriaalForm();
+  if (!f) return;
+  const sel = document.getElementById('f-mproject');
+  if (sel) f.project_id = sel.value;
+  const { error } = await sb.from('materialen').update(f).eq('id', id);
+  if (error) { alert('Fout: ' + error.message); return; }
+  closeModal();
+  await loadAndRender();
+}
+
+async function deleteMateriaal(id) {
+  if (!confirm('Materiaal verwijderen?')) return;
+  await sb.from('materialen').delete().eq('id', id);
+  closeModal();
+  await loadAndRender();
 }
 
 // --- Project modals ---
@@ -909,7 +1257,10 @@ function subscribeRealtime() {
       if (state.view === 'onderdelen' && !state.dragging) loadAndRender();
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'taken' }, () => {
-      if (state.view === 'taken' && !state.dragging) loadAndRender();
+      if (['taken', 'overzicht'].includes(state.view) && !state.dragging) loadAndRender();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'materialen' }, () => {
+      if (['onderdelen', 'boodschappen'].includes(state.view) && !state.dragging) loadAndRender();
     })
     .subscribe();
 }
@@ -926,6 +1277,26 @@ function statusClass(s) {
 function planningOptions(selected) {
   const opts = ['2026-Q1','2026-Q2','2026-Q3','2026-Q4','2027-Q1','2027-Q2','2027-Q3','2027-Q4'];
   return opts.map(o => `<option ${selected===o?'selected':''}>${o}</option>`).join('');
+}
+
+function parseNum(v) {
+  v = String(v || '').trim().replace(/\s/g, '').replace(',', '.');
+  if (!v) return null;
+  const n = Number(v);
+  return isNaN(n) ? undefined : n;
+}
+
+function fmtNum(n) {
+  if (n == null || n === '') return '';
+  return String(Number(n)).replace('.', ',');
+}
+
+function sumPrijs(list) {
+  return list.reduce((s, m) => s + (m.prijs != null ? Number(m.prijs) : 0), 0);
+}
+
+function euro(n) {
+  return '€ ' + Number(n).toLocaleString('nl-NL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 function esc(s) {
