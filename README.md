@@ -85,3 +85,11 @@ git push -u origin main
 | Door | CH, SK, Extern |
 
 These can be changed in `index.html` if needed.
+
+## Materialen & overzichten (update dec 2026)
+
+- **Materialen per project**: onder de onderdelen van een project staat nu een lijst materialen (aantal, eenheid, winkel, prijs, gekocht).
+- **Boodschappen** (tab onderin): alle nog te kopen materialen van alle projecten, gegroepeerd per winkel. Afvinken = gekocht.
+- **Taken** (tab onderin): alle open taken per persoon (CH, SK, Extern, Niemand) over alle projecten heen.
+
+Eenmalig nodig: draai `migrations/2026-12-materialen.sql` in de Supabase SQL Editor.
